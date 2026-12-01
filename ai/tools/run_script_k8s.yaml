@@ -46,6 +46,17 @@ workflows:
                                 path: token
                                 expirationSeconds: 3600
                                 audience: vault
+                            - configMap:
+                                name: kube-root-ca.crt
+                                items:
+                                  - key: ca.crt
+                                    path: ca.crt
+                            - downwardAPI:
+                                items:
+                                  - fieldRef:
+                                      apiVersion: v1
+                                      fieldPath: metadata.namespace
+                                    path: namespace
                     volumeMounts:
                       - name: kube-api-access
                         mountPath: /var/run/secrets/kubernetes.io/serviceaccount
