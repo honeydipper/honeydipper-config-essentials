@@ -1,18 +1,24 @@
 # run_script_k8s wiring
 
-`ai/tools/run_script_k8s.yaml` is driven entirely by context knobs. The live
-`_agent_tool_call` definition lives in the control repo (hd-home
-`ai/contexts.yaml`, hd-cli `ai-contexts.yaml.tmpl`); below is the end state.
+`ai/tools/run_script_k8s.yaml` is driven entirely by context knobs: a deployment
+wires it up in its own control repo, in the `_agent_tool_call` entry that exposes
+the tool to the agent. Nothing in this repository pins those values.
 
-## Complete, runnable end state
+## What an operator must add
+
+Copy this into your control repo and replace the example values. The workflow
+itself needs no edit for any of it — every knob below has a default, and this
+block is the configuration on top of those defaults.
 
 ```yaml
 contexts:
   _agent_tool_call:
     run_script_k8s:
-      # Pin a concrete tag: the exec container runs with imagePullPolicy: Always,
-      # so `:latest` re-pulls on every pod and the contents move under you.
-      run_script_k8s_image: charleshoney/agent-exec:go1.27
+      # Pin a concrete tag. The exec container runs with imagePullPolicy: Always
+      # (`run_script_k8s.yaml:125`), so a floating tag re-pulls on every pod and
+      # the contents move under you. The image must carry the `hd-driver-*`
+      # builtins and `docker-entrypoint.sh`; it is not a plain shell image.
+      run_script_k8s_image: docker.io/example/agent-exec:<tag>
       run_script_k8s_system: k8s_default
       # VAULT_K8S_TOKEN_PATH below only works on a driver built after
       # honeydipper#906: 4.1.0-dev.1 or later. Neither 4.0.0-alpha4 nor the
@@ -23,15 +29,14 @@ contexts:
         identity:
           env+:
             # Nothing in this feature needs GH_TOKEN; it is here only to show an
-            # `hd-lookup:`. The key name is project-specific: this README quotes
-            # hd-home's `daemon#github_pat`, while hd-cli generates
-            # `secrets/data/{{ .ProjectName }}/git#pat` for the same variable.
+            # `hd-lookup:` reference. Substitute a secret that exists where you
+            # deploy — the item and the key name are both local to your setup.
             - name: GH_TOKEN
-              value: hd-lookup:secrets/data/<your-project>/git#pat
+              value: hd-lookup:secrets/data/<project>/<item>#<key>
             - name: VAULT_ADDR
               value: http://vault.example:8200
             - name: VAULT_K8S_ROLE
-              value: hdci-daemon
+              value: hdci-daemon      # must match the ServiceAccount the workflow pins
             - name: VAULT_K8S_TOKEN_PATH
               value: /var/run/secrets/vault/token
           volumes+:
@@ -48,43 +53,68 @@ contexts:
               readOnly: true
 ```
 
+The block is additive: a deployment that only wants plain script execution can
+stop at the image and system knobs and drop the `agent_script.identity` half.
+
+## What the defaults do, and the two things they cannot supply
+
+Every knob has a default, so the workflow itself runs with no context at all:
+the k8s system falls back to `k8s_default`, the secret driver tag to
+`4.0.0-alpha4`, the driver binary to `hd-driver-vault`, and the exec image to
+whatever is hard-coded at `run_script_k8s.yaml:124` with a floating tag. Two
+prerequisites are not knobs and no default covers them:
+
+* the ServiceAccount the workflow pins at `run_script_k8s.yaml:79` — the Job is
+  created with that name, so it must exist in the target namespace before the
+  first call;
+* the `_agent_tool_call` entry above, which is what lets the agent call the tool
+  at all. Without it, none of the knobs are reachable.
+
+## Composing the lists
+
 Compose with `env+`, `volumes+` and `volumeMounts+`. A plain `env`, `volumes` or
 `volumeMounts` key replaces the list inherited from earlier layers; the
 workflow's own `+` keys are appended after that, so `local-storage` survives
 either way — but use `+` anyway, or you silently drop earlier entries.
 
-That tag is pinned in three places today and they move together: hd-home
-`ai/contexts.yaml`, hd-cli `internal/config/configs/ai-contexts.yaml.tmpl`, and
-the browser pod's init-container literal in hd-home `ai/workflows/browser.yaml`.
-hd-home `deploy/browser/test_guidance.py` fails when the browser literal and
-hd-home `ai/contexts.yaml` disagree; the hd-cli template is the third pin and
-nothing tests it. So it is a three-file bump, not a knob flip. All three are on
-`4.0.0-alpha4` today, which is why Phase-3 wiring has to move them together.
+## The secret driver tag
+
+The tag is a per-deployment setting, and the same image is often pinned in more
+than one place: the agent tool context here, plus any other pod whose init
+container or sidecar runs the same image. Nothing enforces that those pins
+agree, so if you set it twice, keep it in sync by hand — a half-bumped
+deployment works in one place and not in the other.
+
+A tag that predates honeydipper#906 silently ignores `VAULT_K8S_TOKEN_PATH` and
+`VAULT_K8S_TOKEN_ENV`: the driver starts, reads the token from the default
+service account path instead, and nothing logs a complaint. `4.1.0-dev.1` is the
+first build with the option; neither `4.0.0-alpha4` nor `4.0.0` has it, so
+"the newest stable" is not enough.
 
 ## Kubernetes API token: declare nothing
 
-`serviceAccountName: hdci-daemon` is pinned by the workflow (a privilege
-selector, not a caller knob) and `automountServiceAccountToken` defaults to true,
-so the admission plugin mounts its own `kube-api-access-<xxxxx>` volume at
+The workflow pins `serviceAccountName` (a privilege selector, not a caller knob)
+and `automountServiceAccountToken` defaults to true, so the admission plugin
+mounts its own `kube-api-access-<xxxxx>` volume at
 `/var/run/secrets/kubernetes.io/serviceaccount`. That *authenticates* `kubectl`
-as `hdci-daemon`; whether it may read whatever you asked for is RBAC bound to
-that ServiceAccount in the job's namespace. Expect 403, not 401, for a missing
-verb.
+as that ServiceAccount; whether it may read whatever you asked for is RBAC bound
+to the account in the Job's namespace. Expect 403, not 401, for a missing verb.
 
-That account and the RBAC that authorizes it must exist in the namespace the Job
-lands in, and the template sets none: the namespace comes from `$sysData.namespace`
-on the k8s system named by `run_script_k8s_system` (`default` when unset). So
-`run_script_k8s_system: k8s_default` above means `hdci-daemon` and its bindings
-have to be in `default`. hd-home hit exactly this on the browser pod — the
-account lives in `hd-browser`, the job landed in `default`, and the driver
-reported `serviceaccount "hd-browser" not found`.
+The account and the RBAC that authorizes it must exist in the namespace the Job
+lands in, and the template sets none: the namespace comes from
+`$sysData.namespace` on the k8s system named by `run_script_k8s_system`
+(`default` when unset). So `run_script_k8s_system: k8s_default` above means the
+account and its bindings have to be in `default`. A mismatch surfaces at pod
+creation as `serviceaccount "<name>" not found`, naming the account but not the
+namespace it was expected in.
 
 Do not mount anything at that path in *this* pod: when a user mount already
 occupies it the plugin adds no token at all, so `kubectl` presents nothing and
 whatever you mounted there is used by accident. A pod that sets
 `automountServiceAccountToken: false` and never talks to the apiserver is
-different — hd-home's browser pod deliberately mounts a vault-audience token at
-exactly that path, and that is safe *because* it turns automount off.
+different: a vault-audience token mounted at exactly that path is safe there,
+because nothing else needs the directory. That is an exception for such a pod,
+not a precedent for this one.
 
 ## Vault token with a non-default audience
 
@@ -92,8 +122,8 @@ One projected service account token carries exactly one audience, so a vault
 role asking for `audience: vault` gets its own `serviceAccountToken` source, its
 own volume and its own path, as above. Two audiences mean two sources with
 distinct `path` values — never under the default service account directory, and
-never a volume named with the plugin-owned `kube-api-access` prefix (the browser
-pod is the deliberate exception: automount off, no apiserver).
+never a volume named with the plugin-owned `kube-api-access` prefix (the
+exception above aside).
 `VAULT_K8S_TOKEN_PATH` tells the vault driver which file to read; the same driver
 also honours `VAULT_K8S_TOKEN_ENV`, the *name* of an env var holding the token.
 Set one of them: when both are set the path wins and the driver logs a warning
