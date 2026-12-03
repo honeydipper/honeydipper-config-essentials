@@ -22,8 +22,12 @@ contexts:
       agent_script:
         identity:
           env+:
+            # Nothing in this feature needs GH_TOKEN; it is here only to show an
+            # `hd-lookup:`. The key name is project-specific: this README quotes
+            # hd-home's `daemon#github_pat`, while hd-cli generates
+            # `secrets/data/{{ .ProjectName }}/git#pat` for the same variable.
             - name: GH_TOKEN
-              value: hd-lookup:secrets/data/hd-home/daemon#github_pat
+              value: hd-lookup:secrets/data/<your-project>/git#pat
             - name: VAULT_ADDR
               value: http://vault.example:8200
             - name: VAULT_K8S_ROLE
@@ -67,12 +71,20 @@ as `hdci-daemon`; whether it may read whatever you asked for is RBAC bound to
 that ServiceAccount in the job's namespace. Expect 403, not 401, for a missing
 verb.
 
-Do not mount anything at that path in *this* pod: the plugin silently skips its
-own mount when a user mount occupies it, and the pod then has an API token for
-nothing. A pod that sets `automountServiceAccountToken: false` and never talks to
-the apiserver is different — hd-home's browser pod deliberately mounts a
-vault-audience token at exactly that path, and that is safe *because* it turns
-automount off.
+That account and the RBAC that authorizes it must exist in the namespace the Job
+lands in, and the template sets none: the namespace comes from `$sysData.namespace`
+on the k8s system named by `run_script_k8s_system` (`default` when unset). So
+`run_script_k8s_system: k8s_default` above means `hdci-daemon` and its bindings
+have to be in `default`. hd-home hit exactly this on the browser pod — the
+account lives in `hd-browser`, the job landed in `default`, and the driver
+reported `serviceaccount "hd-browser" not found`.
+
+Do not mount anything at that path in *this* pod: when a user mount already
+occupies it the plugin adds no token at all, so `kubectl` presents nothing and
+whatever you mounted there is used by accident. A pod that sets
+`automountServiceAccountToken: false` and never talks to the apiserver is
+different — hd-home's browser pod deliberately mounts a vault-audience token at
+exactly that path, and that is safe *because* it turns automount off.
 
 ## Vault token with a non-default audience
 
