@@ -4,15 +4,38 @@ rules:
     line-length:
         max: 200
 
-# Root-anchored exact paths, one per file, no globs. A line like
-# `{%- if empty .options.x | not %}` is a Honeydipper config template statement,
-# not YAML: the loader renders it before parsing, so until then the file is not a
-# valid document, any YAML parser stops at the first `%` token and reports a
-# syntax error, and nothing else in the file gets checked. `configcheck` renders
-# these files and validates them. Keep in sync with the `check-yaml` exclude
-# regex in .pre-commit-config.yaml, which describes the same set.
-# Leading `/` keeps the entry exact: a bare `init.yaml` also matches ai/init.yaml,
-# slack/init.yaml, kubernetes/init.yaml and the rest, which are plain YAML.
+# Exact files that carry an unquoted `{%` config template statement, one per
+# line, no globs. The loader renders that statement before parsing, so until
+# then the file is not a valid document: `%` cannot start a YAML token, any
+# parser stops at the first one, reports a syntax error, and inspects nothing
+# else in the file. So one template statement costs a whole file its syntax
+# check, not just one line.
+#
+# The `{%` need not start the line -- github.yaml has one mid-line, in
+# `system: {% default "github" .options.github_system %}` -- and a `{%` inside
+# quotes or inside a comment is plain text, not a token, which is why e.g.
+# vault/init.yaml lints clean and is not listed here.
+#
+# These files are still validated by `configcheck`, which renders them -- the
+# six that a default load includes: init.yaml, daemon.yaml, api_auth.yaml,
+# workflow_helper.yaml, github.yaml, slack/rules.yaml. Injecting a break into
+# any of those six makes configcheck exit 1.
+#
+# Not gcloud/init.yaml or gcloud/drivers.yaml, though. They are reached only
+# through `{%- if empty .options.gcloud | not %}` in init.yaml -- the second one
+# via gcloud/init.yaml's own `includes:` -- and options come from the repo
+# options map (RepoInfo.Options, merged in repo.go), not from any environment
+# variable, so a CI job cannot switch that include on. Those two files are
+# skipped by yamllint and never rendered by configcheck: a compromise of this
+# change, not coverage.
+#
+# Keep in sync with the `check-yaml` exclude regex in .pre-commit-config.yaml,
+# which describes the same set. The leading `/` keeps each entry exact: under
+# gitignore matching (pathspec) a bare `init.yaml` also matches ai/init.yaml,
+# slack/init.yaml, kubernetes/init.yaml and the rest, which are plain YAML. The
+# anchor is the directory yamllint walks, not the repository root, so run it from
+# the repo root: walking `ai/` instead, ai/init.yaml looks like /init.yaml to the
+# matcher and is silently skipped.
 ignore: |
     /api_auth.yaml
     /daemon.yaml

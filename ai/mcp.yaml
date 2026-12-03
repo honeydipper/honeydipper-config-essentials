@@ -15,4 +15,4 @@ drivers:
         url: https://api.githubcopilot.com/mcp/
         transport: streamable
         # headers:
-        #   Authorization: "LOOKUP[vault,/secrets/data/hd-home/daemon#github_pat]:Bearer %s"
+        #   Authorization: "LOOKUP[vault,/<mount>/<path>#<item>]:Bearer %s"

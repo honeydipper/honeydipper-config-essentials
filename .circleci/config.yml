@@ -11,7 +11,12 @@ workflows:
 jobs:
   lint:
     docker:
-      - image: singapore/lint-condo
+      # Pinned by digest for the same reason as the checker below: `latest` is a
+      # moving tag, so a yamllint or hook upgrade would change this job's verdict
+      # on this branch, with no commit here to show for it. This build
+      # (2021-07-24) carries yamllint 1.12.0 on Python 2.7, the version the
+      # ignore list in .yamllint is verified against. The tag is kept for humans.
+      - image: singapore/lint-condo@sha256:07fea9ee1be44a7dbe3187b431ccf078d0dd3189ef8d8ff9b6248c1d09d0143d  # latest
     steps:
       - checkout
       - run:
@@ -20,12 +25,14 @@ jobs:
     docker:
       # The checker has to speak the config format it checks. This tree is a v4
       # tree -- `includes`, `{% %}` template statements, the v4 layout -- and the
-      # v3 binary cannot read it, so the job has been red since the v4 migration.
-      # Pinned by digest because `4.1.0-dev.1` is a pre-release tag that can be
-      # republished under us, and a CI check should not change silently; the tag
-      # is kept here for humans.
+      # v3 binary cannot read it, so the job had been red since the v4 migration.
+      # 4.0.0 rather than a dev build because a gate should validate a daemon
+      # people can actually run; a dev pin can stay green on config a released
+      # daemon rejects, invisibly until someone deploys it.
+      # Pinned by digest because tags can be republished, and a gate should not
+      # change silently underneath a branch. The tag is kept here for humans.
       # TODO: move to the released 4.1.0, and to its digest, once it is out.
-      - image: honeydipper/honeydipper@sha256:a64b7948031c1dbc12d3ba53edce9ca30cdb8047421115e5d6d68a398d4e7a6f  # 4.1.0-dev.1
+      - image: honeydipper/honeydipper@sha256:516be83dd72897172afa650c0ac88b2386e5683a8f271d4783509836e533bf6e  # 4.0.0
     steps:
       - checkout
       - run:
