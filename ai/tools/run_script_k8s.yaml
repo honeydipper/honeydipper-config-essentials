@@ -13,7 +13,8 @@ workflows:
         - |-
           For agent and workflow developers, the knobs this workflow reads:
 
-          * `run_script_k8s_image` - exec container image (default `charleshoney/agent-exec:latest`).
+          * `run_script_k8s_image` - exec container image; the default is the image hard-coded in the Job
+            template, and this is the knob that overrides it from your `_agent_tool_call`.
           * `run_script_k8s_system` - target k8s system (default `k8s_default`).
           * `run_script_k8s_secret_driver_tag` - secret driver image tag (default `4.0.0-alpha4`; `VAULT_K8S_TOKEN_PATH`
             needs a build containing honeydipper#906, i.e. `4.1.0-dev.1` or later, and neither `4.0.0-alpha4` nor
@@ -27,10 +28,11 @@ workflows:
             occupies the path. A pod with `automountServiceAccountToken: false` that never calls the apiserver
             is the exception, not a precedent.
           * `VAULT_K8S_TOKEN_PATH` / `VAULT_K8S_TOKEN_ENV` are only for a Vault role that sets a non-default
-            `audience`, and must not be set otherwise: the apiserver's TokenReview always checks its own
-            `--api-audiences` (default `https://kubernetes.default.svc`), so a token minted for another
-            audience comes back unauthenticated and every lookup in the pod fails. A role without an
-            audience accepts the stock service-account token and needs neither knob.
+            `audience`, and must not be set otherwise: a token minted for another audience passes the
+            apiserver's TokenReview only when the cluster lists that audience in its own `--api-audiences`
+            (default `https://kubernetes.default.svc`), so unless an administrator has added it, every lookup
+            in the pod fails. A role without an audience accepts the stock service-account token and needs
+            neither knob.
 
           A complete runnable example lives in the README next to this file.
       inputs:

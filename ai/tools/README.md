@@ -15,9 +15,10 @@ contexts:
   _agent_tool_call:
     run_script_k8s:
       # Pin a concrete tag. The exec container runs with imagePullPolicy: Always
-      # (`run_script_k8s.yaml:130`), so a floating tag re-pulls on every pod and
-      # the contents move under you. The image must carry the `hd-driver-*`
-      # builtins and `docker-entrypoint.sh`; it is not a plain shell image.
+      # (that key under `start_exec_k8s_container`), so a floating tag re-pulls on
+      # every pod and the contents move under you. The image must carry the
+      # `hd-driver-*` builtins and `docker-entrypoint.sh`; it is not a plain shell
+      # image.
       run_script_k8s_image: docker.io/example/agent-exec:<tag>
       run_script_k8s_system: k8s_default
       # VAULT_K8S_TOKEN_PATH below only works on a driver built after
@@ -63,16 +64,17 @@ stop at the image and system knobs and drop the `agent_script.identity` half.
 Every knob has a default, so the workflow itself runs with no context at all:
 the k8s system falls back to `k8s_default`, the secret driver tag to
 `4.0.0-alpha4`, the driver binary to `hd-driver-vault`, and the exec image to
-whatever is hard-coded at `run_script_k8s.yaml:129` with a floating tag. Two
-prerequisites are not knobs and no default covers them:
+whatever the `image` key under `start_exec_k8s_container` hard-codes, with a
+floating tag. Two prerequisites are not knobs and no default covers them:
 
-* the ServiceAccount, `hdci-daemon`, pinned at `run_script_k8s.yaml:84`. The Job
-  is created with that name, so it must exist in the target namespace before the
-  first call — and it is deliberately not a knob: the workflow's own layer sets it
-  after the caller's context is merged, so a `serviceAccountName` in your
-  `_agent_tool_call` block is ignored. If your account is named differently, edit
-  that line in your copy; no context change can fix it, and the failure lands at
-  pod creation rather than at call time;
+* the ServiceAccount, `hdci-daemon`, pinned by `serviceAccountName` in
+  `start_exec_k8s_container`'s first `with` layer — not the `{{ .ctx.… }}` copy
+  further down in the Job template. The Job is created with that name, so it must
+  exist in the target namespace before the first call — and it is deliberately not
+  a knob: the workflow's own layer sets it after the caller's context is merged, so
+  a `serviceAccountName` in your `_agent_tool_call` block is ignored. If your
+  account is named differently, edit that line in your copy; no context change can
+  fix it, and the failure lands at pod creation rather than at call time;
 * the `_agent_tool_call` entry above, which is what lets the agent call the tool
   at all. Without it, none of the knobs are reachable.
 
@@ -123,7 +125,7 @@ different: a vault-audience token mounted at exactly that path is safe there,
 because nothing else needs the directory. That is an exception for such a pod,
 not a precedent for this one.
 
-## Do not set it unless your Vault role requires it
+## VAULT_K8S_TOKEN_PATH: do not set it unless your Vault role requires it
 
 Kubernetes auth accepts only a token whose `aud` the Vault *role* allows. If the
 role sets `audience`, the pod must carry a token minted for it; if the role sets
@@ -132,10 +134,18 @@ none, the stock service-account token is accepted and nothing here applies.
 That is a trap, because the two sides check differently: Vault looks at the
 audience only when the role sets one, while the apiserver's TokenReview always
 checks the presented JWT against its own `--api-audiences` (default
-`https://kubernetes.default.svc`). A token minted with `aud: vault` intersects
-nothing there, so the review comes back unauthenticated and Vault reports
-`lookup failed: service account jwt not valid`. Setting the knob for a role that
-needs no audience therefore breaks a deployment that works today.
+`https://kubernetes.default.svc`). A token minted with `aud: vault` satisfies that
+check only where the cluster also lists `vault` in `--api-audiences` — an apiserver
+flag, which means a cluster-admin change no pod configuration can reach, and the
+reason this whole feature is opt-in. Where the cluster does not accept the
+audience, the review comes back unauthenticated and Vault rejects the login,
+reporting the service-account JWT as invalid; and where the role needs no audience
+at all, setting the knob breaks a deployment that works today.
+
+The failure gives nothing away, since a rejected audience, a wrong role and an
+expired token all end at the same login error. Before rolling this out, mint the
+token, present it in a TokenReview and confirm it authenticates the
+ServiceAccount: that step is what separates the three.
 
 Every lookup then fails, not just the first: no client is cached, so each handler
 call logs in again and fails identically. In the pod, `hd-lookup:` env values are
@@ -158,8 +168,11 @@ and the driver logs a warning once per server.
 An earlier revision of `meta.notes` mounted a vault-audience token at
 `/var/run/secrets/kubernetes.io/serviceaccount`, where it suppresses the plugin's
 own API token, so in-cluster `kubectl` fails authentication with nothing pointing
-at the mount. Move it to its own path and set `VAULT_K8S_TOKEN_PATH` — or drop it
-if the role needs no audience.
+at the mount. If your Vault role sets no `audience`, delete that mount and leave
+`VAULT_K8S_TOKEN_PATH` unset: nothing else is needed, and freeing the path lets the
+admission plugin inject its own API token again — the one `kubectl` needs and the
+mount silently suppressed. If the role does set one, move the token to its own
+path, set the knob, and confirm the cluster accepts that audience before rollout.
 
 ## Cache caveat
 
