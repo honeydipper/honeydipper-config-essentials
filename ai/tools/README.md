@@ -15,7 +15,7 @@ contexts:
   _agent_tool_call:
     run_script_k8s:
       # Pin a concrete tag. The exec container runs with imagePullPolicy: Always
-      # (`run_script_k8s.yaml:125`), so a floating tag re-pulls on every pod and
+      # (`run_script_k8s.yaml:130`), so a floating tag re-pulls on every pod and
       # the contents move under you. The image must carry the `hd-driver-*`
       # builtins and `docker-entrypoint.sh`; it is not a plain shell image.
       run_script_k8s_image: docker.io/example/agent-exec:<tag>
@@ -37,6 +37,8 @@ contexts:
               value: http://vault.example:8200
             - name: VAULT_K8S_ROLE
               value: hdci-daemon      # must match the ServiceAccount the workflow pins
+            # Only if your Vault role sets an audience — for a role without one
+            # this breaks the login. See the audience section below.
             - name: VAULT_K8S_TOKEN_PATH
               value: /var/run/secrets/vault/token
           volumes+:
@@ -61,12 +63,16 @@ stop at the image and system knobs and drop the `agent_script.identity` half.
 Every knob has a default, so the workflow itself runs with no context at all:
 the k8s system falls back to `k8s_default`, the secret driver tag to
 `4.0.0-alpha4`, the driver binary to `hd-driver-vault`, and the exec image to
-whatever is hard-coded at `run_script_k8s.yaml:124` with a floating tag. Two
+whatever is hard-coded at `run_script_k8s.yaml:129` with a floating tag. Two
 prerequisites are not knobs and no default covers them:
 
-* the ServiceAccount the workflow pins at `run_script_k8s.yaml:79` — the Job is
-  created with that name, so it must exist in the target namespace before the
-  first call;
+* the ServiceAccount, `hdci-daemon`, pinned at `run_script_k8s.yaml:84`. The Job
+  is created with that name, so it must exist in the target namespace before the
+  first call — and it is deliberately not a knob: the workflow's own layer sets it
+  after the caller's context is merged, so a `serviceAccountName` in your
+  `_agent_tool_call` block is ignored. If your account is named differently, edit
+  that line in your copy; no context change can fix it, and the failure lands at
+  pod creation rather than at call time;
 * the `_agent_tool_call` entry above, which is what lets the agent call the tool
   at all. Without it, none of the knobs are reachable.
 
@@ -89,7 +95,8 @@ A tag that predates honeydipper#906 silently ignores `VAULT_K8S_TOKEN_PATH` and
 `VAULT_K8S_TOKEN_ENV`: the driver starts, reads the token from the default
 service account path instead, and nothing logs a complaint. `4.1.0-dev.1` is the
 first build with the option; neither `4.0.0-alpha4` nor `4.0.0` has it, so
-"the newest stable" is not enough.
+"the newest stable" is not enough. The default is one of those builds, so setting
+anything in the Vault part without this knob leaves it silently ignored.
 
 ## Kubernetes API token: declare nothing
 
@@ -116,22 +123,48 @@ different: a vault-audience token mounted at exactly that path is safe there,
 because nothing else needs the directory. That is an exception for such a pod,
 not a precedent for this one.
 
-## Vault token with a non-default audience
+## Do not set it unless your Vault role requires it
 
-One projected service account token carries exactly one audience, so a vault
-role asking for `audience: vault` gets its own `serviceAccountToken` source, its
-own volume and its own path, as above. Two audiences mean two sources with
-distinct `path` values — never under the default service account directory, and
-never a volume named with the plugin-owned `kube-api-access` prefix (the
-exception above aside).
-`VAULT_K8S_TOKEN_PATH` tells the vault driver which file to read; the same driver
-also honours `VAULT_K8S_TOKEN_ENV`, the *name* of an env var holding the token.
-Set one of them: when both are set the path wins and the driver logs a warning
-once per server.
+Kubernetes auth accepts only a token whose `aud` the Vault *role* allows. If the
+role sets `audience`, the pod must carry a token minted for it; if the role sets
+none, the stock service-account token is accepted and nothing here applies.
+
+That is a trap, because the two sides check differently: Vault looks at the
+audience only when the role sets one, while the apiserver's TokenReview always
+checks the presented JWT against its own `--api-audiences` (default
+`https://kubernetes.default.svc`). A token minted with `aud: vault` intersects
+nothing there, so the review comes back unauthenticated and Vault reports
+`lookup failed: service account jwt not valid`. Setting the knob for a role that
+needs no audience therefore breaks a deployment that works today.
+
+Every lookup then fails, not just the first: no client is cached, so each handler
+call logs in again and fails identically. In the pod, `hd-lookup:` env values are
+resolved in-process without a recover, so the container exits on the panic; over
+RPC the lookup comes back as an error reply naming the server, role and source.
+
+### One audience per token, one path per token
+
+A projected token carries exactly one audience, so a role asking for
+`audience: vault` gets its own `serviceAccountToken` source, volume and path, as
+above. Two audiences mean two sources with distinct `path` values — never under
+the default service account directory, and never a volume named with the
+plugin-owned `kube-api-access` prefix (the exception noted above aside).
+`VAULT_K8S_TOKEN_PATH` names the file to read and `VAULT_K8S_TOKEN_ENV` the *name*
+of an env var holding the token; set one, since when both are set the path wins
+and the driver logs a warning once per server.
+
+### If you copied the earlier example
+
+An earlier revision of `meta.notes` mounted a vault-audience token at
+`/var/run/secrets/kubernetes.io/serviceaccount`, where it suppresses the plugin's
+own API token, so in-cluster `kubectl` fails authentication with nothing pointing
+at the mount. Move it to its own path and set `VAULT_K8S_TOKEN_PATH` — or drop it
+if the role needs no audience.
 
 ## Cache caveat
 
 `start_exec_k8s_container` snapshots the rendered pod per `unified_convo_id`
-(`cache_key`) with a 24h Redis TTL, so after changing this wiring start a new
-conversation, or set `force-cache-refresh: true` in the caller's *context* — it
-is a ctx variable, not a tool input (the tool takes only `script`).
+(`cache_key`) with a 24h Redis TTL, so after changing this wiring — a driver tag
+bump included — start a new conversation, or set `force-cache-refresh: true` in
+the caller's *context*: it is a ctx variable, not a tool input (the tool takes
+only `script`).
