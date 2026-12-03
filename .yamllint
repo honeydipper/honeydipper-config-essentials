@@ -3,3 +3,22 @@ extends: relaxed
 rules:
     line-length:
         max: 200
+
+# Root-anchored exact paths, one per file, no globs. A line like
+# `{%- if empty .options.x | not %}` is a Honeydipper config template statement,
+# not YAML: the loader renders it before parsing, so until then the file is not a
+# valid document, any YAML parser stops at the first `%` token and reports a
+# syntax error, and nothing else in the file gets checked. `configcheck` renders
+# these files and validates them. Keep in sync with the `check-yaml` exclude
+# regex in .pre-commit-config.yaml, which describes the same set.
+# Leading `/` keeps the entry exact: a bare `init.yaml` also matches ai/init.yaml,
+# slack/init.yaml, kubernetes/init.yaml and the rest, which are plain YAML.
+ignore: |
+    /api_auth.yaml
+    /daemon.yaml
+    /github.yaml
+    /init.yaml
+    /workflow_helper.yaml
+    /gcloud/drivers.yaml
+    /gcloud/init.yaml
+    /slack/rules.yaml

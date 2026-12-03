@@ -6,6 +6,14 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v2.1.0
     hooks:
+      # Files that contain Honeydipper config template statements, which the
+      # config loader renders before parsing: not valid YAML until rendered, so
+      # every YAML parser stops at the first `{%` token. Anchored and exact --
+      # an unanchored `init.yaml` would also exclude ai/init.yaml,
+      # slack/init.yaml, kubernetes/init.yaml and the rest, which are plain YAML.
+      # Keep in sync with the `ignore` list in .yamllint, which describes the
+      # same set. `configcheck` renders and validates these files.
       - id: check-yaml
+        exclude: ^(api_auth|daemon|init|workflow_helper|github)\.yaml$|^(slack/rules|gcloud/drivers|gcloud/init)\.yaml$
       - id: check-json
       - id: detect-private-key
