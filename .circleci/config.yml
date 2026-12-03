@@ -18,7 +18,14 @@ jobs:
           'yamllint .'
   configcheck:
     docker:
-      - image: honeydipper/honeydipper:3.0.1
+      # The checker has to speak the config format it checks. This tree is a v4
+      # tree -- `includes`, `{% %}` template statements, the v4 layout -- and the
+      # v3 binary cannot read it, so the job has been red since the v4 migration.
+      # Pinned by digest because `4.1.0-dev.1` is a pre-release tag that can be
+      # republished under us, and a CI check should not change silently; the tag
+      # is kept here for humans.
+      # TODO: move to the released 4.1.0, and to its digest, once it is out.
+      - image: honeydipper/honeydipper@sha256:a64b7948031c1dbc12d3ba53edce9ca30cdb8047421115e5d6d68a398d4e7a6f  # 4.1.0-dev.1
     steps:
       - checkout
       - run:
