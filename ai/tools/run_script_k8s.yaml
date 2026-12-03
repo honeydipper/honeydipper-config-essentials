@@ -10,57 +10,20 @@ workflows:
         /local/honeydipper/workspace folder. Do NOT change anything outside of
         this folder. You will get the output and exit code as a result.
       notes:
-        - |
-          For agent developers, below context variables are needed to make your scripts work
+        - |-
+          For agent and workflow developers, the knobs this workflow reads:
 
-          * run_script_k8s_image: The Docker image to use for the script execution container.
-          * run_script_k8s_system: The system to use for the script execution, typically a Kubernetes system.
-          * run_script_k8s_secret_driver_tag: The tag for the secret driver Docker image (honeydipper/honeydipper).
-          * run_script_k8s_secret_driver: The secret driver to use for managing secrets within the script execution environment.
-          * agent_script.identity.env: The environment variables to set in the script execution container. Use hd-lookup for retrieving secrets from the secret driver.
-          * agent_script.identity.volumes: The volumes to mount in the script execution container.
-          * agent_script.identity.volumeMounts: The volume mounts for the script execution container.
+          * `run_script_k8s_image` - exec container image (default `charleshoney/agent-exec:latest`).
+          * `run_script_k8s_system` - target k8s system (default `k8s_default`).
+          * `run_script_k8s_secret_driver_tag` - secret driver image tag (default `4.0.0-alpha4`; set it to a release containing the features you rely on).
+          * `run_script_k8s_secret_driver` - secret driver binary copied into the pod (default `hd-driver-vault`).
+          * `agent_script.identity.env` - extra container env; compose with `env+`, and `hd-lookup:` values are resolved by the secret driver.
+          * `agent_script.identity.volumes` / `volumeMounts` - extra volumes/mounts; compose with `volumes+` /
+            `volumeMounts+` (a `+` key extends the inherited list, a plain list key replaces it).
+          * Never mount anything at `/var/run/secrets/kubernetes.io/serviceaccount`: the service account
+            admission plugin injects the API token there and skips it silently when a user mount occupies the path.
 
-          Set them in _agent_tool_call context or use a wrapper workflow.
-        - |
-          example:
-            _agent_tool_call:
-              run_script_k8s:
-                run_script_k8s_image: charleshoney/agent-exec:latest
-                run_script_k8s_system: k8s_default
-                run_script_k8s_secret_driver_tag: 4.0.0-alpha4
-                run_script_k8s_secret_driver: hd-driver-vault
-                agent_script:
-                  identity:
-                    env:
-                      - name: GH_TOKEN
-                        value: hd-lookup:secrets/data/hd-home/daemon#github_pat
-                      - name: VAULT_ADDR
-                        value: http://192.168.1.21:8200
-                      - name: VAULT_K8S_ROLE
-                        value: hdci-daemon
-                    volumes:
-                      - name: kube-api-access
-                        projected:
-                          sources:
-                            - serviceAccountToken:
-                                path: token
-                                expirationSeconds: 3600
-                                audience: vault
-                            - configMap:
-                                name: kube-root-ca.crt
-                                items:
-                                  - key: ca.crt
-                                    path: ca.crt
-                            - downwardAPI:
-                                items:
-                                  - fieldRef:
-                                      apiVersion: v1
-                                      fieldPath: metadata.namespace
-                                    path: namespace
-                    volumeMounts:
-                      - name: kube-api-access
-                        mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          A complete runnable example lives in ai/tools/README.md.
       inputs:
         - name: script
           description: The commands or script to execute in the script container.
@@ -113,12 +76,12 @@ workflows:
         serviceAccountName: hdci-daemon
         agent_script:
           identity:
-            sec_driver_image: docker.io/honeydipper/honeydipper:{{ .ctx.run_script_k8s_secure_driver_tag | default "4.0.0-alpha4" }}
+            sec_driver_image: docker.io/honeydipper/honeydipper:{{ .ctx.run_script_k8s_secret_driver_tag | default "4.0.0-alpha4" }}
             sec_driver: $ctx.run_script_k8s_secret_driver,"hd-driver-vault"
             work_dir: /local/honeydipper
             env+:
               - name: HD_SECURE_LOADER
-                value: /local/honeydipper/{{ .ctx.run_script_secret_driver | default "hd-driver-vault" }}
+                value: /local/honeydipper/{{ .ctx.run_script_k8s_secret_driver | default "hd-driver-vault" }}
             volumes+:
               - name: local-storage
                 emptyDir: {}
