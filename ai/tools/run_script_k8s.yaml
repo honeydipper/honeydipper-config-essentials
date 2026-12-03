@@ -15,15 +15,19 @@ workflows:
 
           * `run_script_k8s_image` - exec container image (default `charleshoney/agent-exec:latest`).
           * `run_script_k8s_system` - target k8s system (default `k8s_default`).
-          * `run_script_k8s_secret_driver_tag` - secret driver image tag (default `4.0.0-alpha4`; set it to a release containing the features you rely on).
+          * `run_script_k8s_secret_driver_tag` - secret driver image tag (default `4.0.0-alpha4`; `VAULT_K8S_TOKEN_PATH`
+            needs a build containing honeydipper#906, i.e. `4.1.0-dev.1` or later, and neither `4.0.0-alpha4` nor
+            `4.0.0` honours it).
           * `run_script_k8s_secret_driver` - secret driver binary copied into the pod (default `hd-driver-vault`).
           * `agent_script.identity.env` - extra container env; compose with `env+`, and `hd-lookup:` values are resolved by the secret driver.
           * `agent_script.identity.volumes` / `volumeMounts` - extra volumes/mounts; compose with `volumes+` /
             `volumeMounts+` (a `+` key extends the inherited list, a plain list key replaces it).
-          * Never mount anything at `/var/run/secrets/kubernetes.io/serviceaccount`: the service account
-            admission plugin injects the API token there and skips it silently when a user mount occupies the path.
+          * Never mount anything at `/var/run/secrets/kubernetes.io/serviceaccount` in this pod: the service
+            account admission plugin injects the API token there and skips it silently when a user mount
+            occupies the path. A pod with `automountServiceAccountToken: false` that never calls the apiserver
+            is the exception, not a precedent.
 
-          A complete runnable example lives in ai/tools/README.md.
+          A complete runnable example lives in the README next to this file.
       inputs:
         - name: script
           description: The commands or script to execute in the script container.
