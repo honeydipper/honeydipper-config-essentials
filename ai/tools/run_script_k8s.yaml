@@ -20,6 +20,10 @@ workflows:
             needs a build containing honeydipper#906, i.e. `4.1.0-dev.1` or later, and neither `4.0.0-alpha4` nor
             `4.0.0` honours it).
           * `run_script_k8s_secret_driver` - secret driver binary copied into the pod (default `hd-driver-vault`).
+          * `run_script_k8s_service_account` - the ServiceAccount the script Job runs as; it must exist in the
+            target namespace and be the identity the secret driver's Vault auth role expects. The shipped
+            default is a placeholder, `CHANGE_ME`, which is not a valid name and so fails at Job creation
+            until you set it; the Vault role name is deployment-specific and normally mirrors this name.
           * `agent_script.identity.env` - extra container env; compose with `env+`, and `hd-lookup:` values are resolved by the secret driver.
           * `agent_script.identity.volumes` / `volumeMounts` - extra volumes/mounts; compose with `volumes+` /
             `volumeMounts+` (a `+` key extends the inherited list, a plain list key replaces it).
@@ -84,7 +88,7 @@ workflows:
     cache_key: '{{ .ctx.unified_convo_id}}-k8s'
     with:
       - cleanupAfter: '{{ default 3600 .ctx.cleanupAfter | return }}'
-        serviceAccountName: hdci-daemon
+        serviceAccountName: $ctx.run_script_k8s_service_account,"CHANGE_ME"
         agent_script:
           identity:
             sec_driver_image: docker.io/honeydipper/honeydipper:{{ .ctx.run_script_k8s_secret_driver_tag | default "4.0.0-alpha4" }}
