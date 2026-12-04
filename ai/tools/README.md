@@ -63,11 +63,13 @@ The block is additive: a deployment that only wants plain script execution can
 stop at the image, system and service-account knobs and drop the
 `agent_script.identity` half.
 
-Two placeholders in that block fail in completely different places. The
-ServiceAccount one stops the run at Job creation, loudly. The Vault role one is
-not checked there at all: leave `VAULT_K8S_ROLE` as `CHANGE_ME` and the Job runs,
-then fails inside the pod at Vault login — the silent class of failure this
-document keeps coming back to.
+Two placeholders in that block fail in completely different places, and only one
+of them is a knob in this file. The ServiceAccount one stops the run at Job
+creation, loudly. The Vault role one is not read by this file at all — there is
+deliberately no `run_script_k8s_vault_role` — so leaving `VAULT_K8S_ROLE` as
+`CHANGE_ME` in your own `identity.env` lets the Job run, and it fails inside the
+pod at Vault login: the late, opaque class of failure this document keeps coming
+back to.
 
 ## What the defaults do, and the one thing that is not a knob at all
 
@@ -94,12 +96,13 @@ thing that is not a knob at all:
   with the field named in the error. A valid-but-nonexistent name would be worse
   than either — it fails asynchronously, at pod creation, while the wait for the
   Job then waits on a Job that can never produce a pod. **Migration:** nothing that
-  worked stops working. The name this workflow used to hard-code was never a
-  working account for a stock deployment — a Job created with it already failed at
-  pod creation — so only *where* the failure shows up changes. If you had edited
-  that line in your own copy, the knob replaces your edit: set
-  `run_script_k8s_service_account` to the account you were using. The old name is
-  no longer used anywhere;
+  worked by following this document stops working — an account under that name was
+  never part of the configuration it describes, and a Job created with that literal
+  already failed at pod creation, so only *where* the failure appears changes. If
+  your cluster happened to have an account by that name, that was incidental to the
+  hard-coded literal: set the knob to it before you upgrade, and the tool keeps
+  working with no other change. If you had edited that line in your own copy, the
+  knob replaces your edit as well. The old name is no longer used anywhere.
 * the `_agent_tool_call` entry above, which is what lets the agent call the tool
   at all. Without it, none of the knobs are reachable.
 
@@ -108,7 +111,8 @@ conversation that already ran the tool keeps the old identity for up to 24h, and
 re-run there proves nothing — see **Cache caveat** below. And set the knob before
 you upgrade, not after: a deployment tracking `v4-rc` re-pulls its configuration
 within about a minute of the merge, so the placeholder goes live almost
-immediately.
+immediately, and the breakage looks like new conversations failing at `createJob`
+while a conversation already in flight keeps running on its cached pod.
 
 ## Composing the lists
 
@@ -148,8 +152,8 @@ lands in, and the template sets none: the namespace comes from
 (`default` when unset). So `run_script_k8s_system: k8s_default` above means the
 account and its bindings have to be in `default`. A mismatch surfaces at pod
 creation as `error looking up service account <namespace>/<name>`, followed by
-`serviceaccount "<name>" not found` — it names the namespace it was expected in as
-well as the account, so read the namespace half first: it is whatever
+`serviceaccounts "<name>" not found` — it names the namespace it was expected in
+as well as the account, so read the namespace half first: it is whatever
 `run_script_k8s_system` resolved, and an account that exists in another namespace
 fails here just the same.
 
@@ -176,7 +180,7 @@ flag, which means a cluster-admin change no pod configuration can reach, and the
 reason this whole feature is opt-in. Where the cluster does not accept the
 audience, the review comes back unauthenticated and Vault rejects the login,
 reporting the service-account JWT as invalid; and where the role needs no audience
-at all, setting the knob breaks a deployment that works today.
+at all, setting `VAULT_K8S_TOKEN_PATH` breaks a deployment that works today.
 
 The failure gives nothing away, since a rejected audience, a wrong role and an
 expired token all end at the same login error. Before rolling this out, mint the
