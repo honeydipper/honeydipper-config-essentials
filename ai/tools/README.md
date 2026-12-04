@@ -21,6 +21,9 @@ contexts:
       # image.
       run_script_k8s_image: docker.io/example/agent-exec:<tag>
       run_script_k8s_system: k8s_default
+      # Required in practice: the default is the placeholder CHANGE_ME, which is
+      # not a valid name, so an unset knob fails at Job creation. See below.
+      run_script_k8s_service_account: CHANGE_ME   # your ServiceAccount, in the target namespace
       # VAULT_K8S_TOKEN_PATH below only works on a driver built after
       # honeydipper#906: 4.1.0-dev.1 or later. Neither 4.0.0-alpha4 nor the
       # newer 4.0.0 knows the option, so "pick the newest stable" does not help.
@@ -37,7 +40,7 @@ contexts:
             - name: VAULT_ADDR
               value: http://vault.example:8200
             - name: VAULT_K8S_ROLE
-              value: hdci-daemon      # must match the ServiceAccount the workflow pins
+              value: CHANGE_ME        # this deployment's Vault role for that ServiceAccount
             # Only if your Vault role sets an audience — for a role without one
             # this breaks the login. See the audience section below.
             - name: VAULT_K8S_TOKEN_PATH
@@ -57,26 +60,59 @@ contexts:
 ```
 
 The block is additive: a deployment that only wants plain script execution can
-stop at the image and system knobs and drop the `agent_script.identity` half.
+stop at the image, system and service-account knobs and drop the
+`agent_script.identity` half.
 
-## What the defaults do, and the two things they cannot supply
+Two placeholders in that block fail in completely different places, and only one
+of them is a knob in this file. The ServiceAccount one stops the run at Job
+creation, loudly. The Vault role one is not read by this file at all — there is
+deliberately no `run_script_k8s_vault_role` — so leaving `VAULT_K8S_ROLE` as
+`CHANGE_ME` in your own `identity.env` lets the Job run, and it fails inside the
+pod at Vault login: the late, opaque class of failure this document keeps coming
+back to.
 
-Every knob has a default, so the workflow itself runs with no context at all:
-the k8s system falls back to `k8s_default`, the secret driver tag to
-`4.0.0-alpha4`, the driver binary to `hd-driver-vault`, and the exec image to
-whatever the `image` key under `start_exec_k8s_container` hard-codes, with a
-floating tag. Two prerequisites are not knobs and no default covers them:
+## What the defaults do, and the one thing that is not a knob at all
 
-* the ServiceAccount, `hdci-daemon`, pinned by `serviceAccountName` in
-  `start_exec_k8s_container`'s first `with` layer — not the `{{ .ctx.… }}` copy
-  further down in the Job template. The Job is created with that name, so it must
-  exist in the target namespace before the first call — and it is deliberately not
-  a knob: the workflow's own layer sets it after the caller's context is merged, so
-  a `serviceAccountName` in your `_agent_tool_call` block is ignored. If your
-  account is named differently, edit that line in your copy; no context change can
-  fix it, and the failure lands at pod creation rather than at call time;
+Every knob has a default, so the workflow itself runs with no context at all: the
+k8s system falls back to `k8s_default`, the secret driver tag to `4.0.0-alpha4`,
+the driver binary to `hd-driver-vault`, and the exec image to whatever the `image`
+key under `start_exec_k8s_container` hard-codes, with a floating tag. The one
+default that is not usable is the ServiceAccount: it is a placeholder, so the run
+starts and fails at Job creation. That leaves the knob you must set, and the one
+thing that is not a knob at all:
+
+* `run_script_k8s_service_account` — **required in practice**, because its default
+  is the placeholder `CHANGE_ME`. It is the ServiceAccount the Job runs as: the
+  value `serviceAccountName` in `start_exec_k8s_container`'s first `with` layer
+  reads, and the `{{ .ctx.… }}` copy further down the Job template renders. The Job
+  is created with that name, so the account must exist in the target namespace
+  before the first call, and it must be the identity your secret driver's Vault
+  auth role expects — the Vault role name is deployment-specific and normally
+  mirrors this name. The default is deliberately not the empty string: an empty
+  `serviceAccountName` lets Kubernetes fall back to the namespace's `default`
+  account, and the mistake then surfaces much later as an opaque 401/403 inside the
+  container. `CHANGE_ME` is uppercase, so it is not a valid DNS-1123 subdomain and
+  cannot silently authenticate anywhere: it fails synchronously at `createJob`,
+  with the field named in the error. A valid-but-nonexistent name would be worse
+  than either — it fails asynchronously, at pod creation, while the wait for the
+  Job then waits on a Job that can never produce a pod. **Migration:** nothing that
+  worked by following this document stops working — an account under that name was
+  never part of the configuration it describes, and a Job created with that literal
+  already failed at pod creation, so only *where* the failure appears changes. If
+  your cluster happened to have an account by that name, that was incidental to the
+  hard-coded literal: set the knob to it before you upgrade, and the tool keeps
+  working with no other change. If you had edited that line in your own copy, the
+  knob replaces your edit as well. The old name is no longer used anywhere.
 * the `_agent_tool_call` entry above, which is what lets the agent call the tool
   at all. Without it, none of the knobs are reachable.
+
+Before you test any of this: the rendered pod is cached per conversation, so a
+conversation that already ran the tool keeps the old identity for up to 24h, and a
+re-run there proves nothing — see **Cache caveat** below. And set the knob before
+you upgrade, not after: a deployment tracking `v4-rc` re-pulls its configuration
+within about a minute of the merge, so the placeholder goes live almost
+immediately, and the breakage looks like new conversations failing at `createJob`
+while a conversation already in flight keeps running on its cached pod.
 
 ## Composing the lists
 
@@ -102,9 +138,10 @@ anything in the Vault part without this knob leaves it silently ignored.
 
 ## Kubernetes API token: declare nothing
 
-The workflow pins `serviceAccountName` (a privilege selector, not a caller knob)
-and `automountServiceAccountToken` defaults to true, so the admission plugin
-mounts its own `kube-api-access-<xxxxx>` volume at
+The Job runs as the ServiceAccount named by `run_script_k8s_service_account` (a
+privilege selector, and a caller knob — see above) and
+`automountServiceAccountToken` defaults to true, so the admission plugin mounts
+its own `kube-api-access-<xxxxx>` volume at
 `/var/run/secrets/kubernetes.io/serviceaccount`. That *authenticates* `kubectl`
 as that ServiceAccount; whether it may read whatever you asked for is RBAC bound
 to the account in the Job's namespace. Expect 403, not 401, for a missing verb.
@@ -114,8 +151,11 @@ lands in, and the template sets none: the namespace comes from
 `$sysData.namespace` on the k8s system named by `run_script_k8s_system`
 (`default` when unset). So `run_script_k8s_system: k8s_default` above means the
 account and its bindings have to be in `default`. A mismatch surfaces at pod
-creation as `serviceaccount "<name>" not found`, naming the account but not the
-namespace it was expected in.
+creation as `error looking up service account <namespace>/<name>`, followed by
+`serviceaccounts "<name>" not found` — it names the namespace it was expected in
+as well as the account, so read the namespace half first: it is whatever
+`run_script_k8s_system` resolved, and an account that exists in another namespace
+fails here just the same.
 
 Do not mount anything at that path in *this* pod: when a user mount already
 occupies it the plugin adds no token at all, so `kubectl` presents nothing and
@@ -140,7 +180,7 @@ flag, which means a cluster-admin change no pod configuration can reach, and the
 reason this whole feature is opt-in. Where the cluster does not accept the
 audience, the review comes back unauthenticated and Vault rejects the login,
 reporting the service-account JWT as invalid; and where the role needs no audience
-at all, setting the knob breaks a deployment that works today.
+at all, setting `VAULT_K8S_TOKEN_PATH` breaks a deployment that works today.
 
 The failure gives nothing away, since a rejected audience, a wrong role and an
 expired token all end at the same login error. Before rolling this out, mint the
