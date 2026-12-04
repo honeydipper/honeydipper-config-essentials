@@ -6,6 +6,20 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v2.1.0
     hooks:
+      # Files that carry an unquoted `{%` config template statement, which the
+      # config loader renders before parsing: not valid YAML until rendered, so
+      # every parser stops at the first `{%` token. The token need not start the
+      # line (github.yaml has one mid-line), and a `{%` inside quotes or inside a
+      # comment is plain text, so those files are not listed. Anchored and exact:
+      # an unanchored `init.yaml` would also exclude ai/init.yaml, slack/init.yaml,
+      # kubernetes/init.yaml and the rest, which are plain YAML.
+      # `configcheck` renders and validates the six a default load includes.
+      # It cannot validate gcloud/init.yaml or gcloud/drivers.yaml: those load
+      # only under `.options.gcloud`, which comes from the repo options map rather
+      # than any environment variable, so neither gate checks them.
+      # Keep in sync with the `ignore` list in .yamllint, which describes the same
+      # set. Both are anchored to the walked root, so run from the repo root.
       - id: check-yaml
+        exclude: ^(api_auth|daemon|init|workflow_helper|github)\.yaml$|^(slack/rules|gcloud/drivers|gcloud/init)\.yaml$
       - id: check-json
       - id: detect-private-key

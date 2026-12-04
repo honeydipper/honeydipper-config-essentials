@@ -5,6 +5,6 @@
 #   openai:
 #     engines:
 #       default:
-#         api_key: {% with .env.OPENAI_API_KEY %}{% . %}{% else %}LOOKUP[vault,/secrets/data/hd-home/daemon#openrouter_api_key]{% end %}
+#         api_key: {% with .env.OPENAI_API_KEY %}{% . %}{% else %}LOOKUP[vault,/<mount>/<path>#<item>]{% end %}
 #         base_url: https://openrouter.ai/api/v1
 #         model: qwen/qwen3.5-9b
