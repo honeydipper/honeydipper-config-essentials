@@ -60,16 +60,24 @@ contexts:
 ```
 
 The block is additive: a deployment that only wants plain script execution can
-stop at the image and system knobs and drop the `agent_script.identity` half.
+stop at the image, system and service-account knobs and drop the
+`agent_script.identity` half.
 
-## What the defaults do, and the one thing they cannot supply
+Two placeholders in that block fail in completely different places. The
+ServiceAccount one stops the run at Job creation, loudly. The Vault role one is
+not checked there at all: leave `VAULT_K8S_ROLE` as `CHANGE_ME` and the Job runs,
+then fails inside the pod at Vault login — the silent class of failure this
+document keeps coming back to.
 
-Every knob has a default, so the workflow itself runs with no context at all:
-the k8s system falls back to `k8s_default`, the secret driver tag to
-`4.0.0-alpha4`, the driver binary to `hd-driver-vault`, and the exec image to
-whatever the `image` key under `start_exec_k8s_container` hard-codes, with a
-floating tag. The ServiceAccount default is a placeholder that cannot work, and
-one prerequisite is not a knob at all:
+## What the defaults do, and the one thing that is not a knob at all
+
+Every knob has a default, so the workflow itself runs with no context at all: the
+k8s system falls back to `k8s_default`, the secret driver tag to `4.0.0-alpha4`,
+the driver binary to `hd-driver-vault`, and the exec image to whatever the `image`
+key under `start_exec_k8s_container` hard-codes, with a floating tag. The one
+default that is not usable is the ServiceAccount: it is a placeholder, so the run
+starts and fails at Job creation. That leaves the knob you must set, and the one
+thing that is not a knob at all:
 
 * `run_script_k8s_service_account` — **required in practice**, because its default
   is the placeholder `CHANGE_ME`. It is the ServiceAccount the Job runs as: the
@@ -85,11 +93,22 @@ one prerequisite is not a knob at all:
   cannot silently authenticate anywhere: it fails synchronously at `createJob`,
   with the field named in the error. A valid-but-nonexistent name would be worse
   than either — it fails asynchronously, at pod creation, while the wait for the
-  Job then waits on a Job that can never produce a pod. **Migration:** if you were
-  relying on the ServiceAccount name this workflow used to hard-code, set the knob
-  to your own ServiceAccount; the old name is no longer used anywhere;
+  Job then waits on a Job that can never produce a pod. **Migration:** nothing that
+  worked stops working. The name this workflow used to hard-code was never a
+  working account for a stock deployment — a Job created with it already failed at
+  pod creation — so only *where* the failure shows up changes. If you had edited
+  that line in your own copy, the knob replaces your edit: set
+  `run_script_k8s_service_account` to the account you were using. The old name is
+  no longer used anywhere;
 * the `_agent_tool_call` entry above, which is what lets the agent call the tool
   at all. Without it, none of the knobs are reachable.
+
+Before you test any of this: the rendered pod is cached per conversation, so a
+conversation that already ran the tool keeps the old identity for up to 24h, and a
+re-run there proves nothing — see **Cache caveat** below. And set the knob before
+you upgrade, not after: a deployment tracking `v4-rc` re-pulls its configuration
+within about a minute of the merge, so the placeholder goes live almost
+immediately.
 
 ## Composing the lists
 
@@ -115,9 +134,10 @@ anything in the Vault part without this knob leaves it silently ignored.
 
 ## Kubernetes API token: declare nothing
 
-The Job runs as `run_script_k8s_service_account` (a privilege selector, and a
-caller knob — see above) and `automountServiceAccountToken` defaults to true, so
-the admission plugin mounts its own `kube-api-access-<xxxxx>` volume at
+The Job runs as the ServiceAccount named by `run_script_k8s_service_account` (a
+privilege selector, and a caller knob — see above) and
+`automountServiceAccountToken` defaults to true, so the admission plugin mounts
+its own `kube-api-access-<xxxxx>` volume at
 `/var/run/secrets/kubernetes.io/serviceaccount`. That *authenticates* `kubectl`
 as that ServiceAccount; whether it may read whatever you asked for is RBAC bound
 to the account in the Job's namespace. Expect 403, not 401, for a missing verb.
@@ -127,8 +147,11 @@ lands in, and the template sets none: the namespace comes from
 `$sysData.namespace` on the k8s system named by `run_script_k8s_system`
 (`default` when unset). So `run_script_k8s_system: k8s_default` above means the
 account and its bindings have to be in `default`. A mismatch surfaces at pod
-creation as `serviceaccount "<name>" not found`, naming the account but not the
-namespace it was expected in.
+creation as `error looking up service account <namespace>/<name>`, followed by
+`serviceaccount "<name>" not found` — it names the namespace it was expected in as
+well as the account, so read the namespace half first: it is whatever
+`run_script_k8s_system` resolved, and an account that exists in another namespace
+fails here just the same.
 
 Do not mount anything at that path in *this* pod: when a user mount already
 occupies it the plugin adds no token at all, so `kubectl` presents nothing and
